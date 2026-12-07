@@ -1,0 +1,7 @@
+Specification,Grade 4,Grade 8
+Post-v-pre difference-in-differences: de-emphasized x post-2011,-0.101 (0.008),-0.086 (0.006)
+Trend-break (delta 1): de-emphasized x pre-period slope (per year),0.005 (0.001),0.002 (0.001)
+Trend-break (delta 2): de-emphasized x level shift at 2011,0.008 (0.010),-0.012 (0.007)
+Trend-break (delta 3): de-emphasized x change in slope (per year),-0.039 (0.002),-0.023 (0.002)
+"Placebo: 2000-2009 only, de-emphasized x post (2007 and 2009)",0.033 (0.006),0.007 (0.005)
+N (state x year x subscale),2500,2495

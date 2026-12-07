@@ -1,0 +1,25 @@
+Grade,Outcome,Independent variable,Estimate,t value,N
+Grade 4,Composite,Intercept,-0.086,-2.72,500
+Grade 4,Composite,Time,0.052,25.55,500
+Grade 4,Composite,CCSS,-0.120,-7.02,500
+Grade 4,Composite,CCSS x Years since 2011,-0.059,-20.00,500
+Grade 4,Algebra,Intercept,-0.022,-0.75,500
+Grade 4,Algebra,Time,0.051,24.00,500
+Grade 4,Algebra,CCSS,-0.158,-8.83,500
+Grade 4,Algebra,CCSS x Years since 2011,-0.062,-20.30,500
+Grade 4,Data,Intercept,-0.052,-1.53,500
+Grade 4,Data,Time,0.058,24.97,500
+Grade 4,Data,CCSS,-0.172,-8.80,500
+Grade 4,Data,CCSS x Years since 2011,-0.092,-27.43,500
+Grade 4,Geometry,Intercept,-0.080,-2.63,500
+Grade 4,Geometry,Time,0.048,21.78,500
+Grade 4,Geometry,CCSS,-0.070,-3.71,500
+Grade 4,Geometry,CCSS x Years since 2011,-0.086,-26.68,500
+Grade 4,Measurement,Intercept,-0.102,-3.05,500
+Grade 4,Measurement,Time,0.043,21.70,500
+Grade 4,Measurement,CCSS,-0.136,-8.13,500
+Grade 4,Measurement,CCSS x Years since 2011,-0.046,-15.89,500
+Grade 4,Number,Intercept,-0.100,-3.24,500
+Grade 4,Number,Time,0.051,24.29,500
+Grade 4,Number,CCSS,-0.091,-5.16,500
+Grade 4,Number,CCSS x Years since 2011,-0.041,-13.49,500

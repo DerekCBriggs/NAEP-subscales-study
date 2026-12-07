@@ -1,0 +1,880 @@
+---
+title: "Tables and figures: Using NAEP Mathematics Subscale Trends to Evaluate Common Core Effects"
+format:
+  html:
+    embed-resources: true
+    toc: true
+    toc-depth: 2
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+This document produces every table and figure in the article and its online supplement from the files in `data/clean/`.
+Tables are written to `output/tables/` as CSV files and figures to `output/figures/` as PNG files.
+Table and figure numbers are those of the published article.
+
+# Setup
+
+```{r setup}
+suppressPackageStartupMessages({
+  library(dplyr); library(tidyr); library(purrr); library(readr)
+  library(lme4); library(fixest); library(ggplot2); library(ggrepel); library(knitr)
+})
+
+# Paths are relative to the repository root. Quarto renders from the folder that
+# holds this file, so step up one level when the data folder is not found here.
+root    <- if (dir.exists("data/clean")) "." else ".."
+clean   <- function(f) file.path(root, "data", "clean", f)
+tab_dir <- file.path(root, "output", "tables")
+fig_dir <- file.path(root, "output", "figures")
+dir.create(tab_dir, showWarnings = FALSE, recursive = TRUE)
+dir.create(fig_dir, showWarnings = FALSE, recursive = TRUE)
+
+save_table  <- function(x, name) { write_csv(x, file.path(tab_dir, paste0(name, ".csv"))); invisible(x) }
+save_figure <- function(p, name, width = 12, height = 8) {
+  ggsave(file.path(fig_dir, paste0(name, ".png")), p, width = width, height = height, dpi = 300)
+  invisible(p)
+}
+f1 <- function(x) formatC(x, format = "f", digits = 1)
+f2 <- function(x) formatC(x, format = "f", digits = 2)
+f3 <- function(x) formatC(x, format = "f", digits = 3)
+
+scales <- c("Composite", "Algebra", "Data", "Geometry", "Measurement", "Number")
+subs   <- scales[-1]
+grades <- c("Grade 4", "Grade 8")
+```
+
+## Data and standardization
+
+Each NAEP mathematics scale is expressed in units of its own national standard deviation in 1996.
+The 1996 national mean and standard deviation are taken from the data.
+
+```{r data}
+naep <- readRDS(clean("NAEP_states_long.rds"))
+
+base96 <- naep |>
+  filter(state == "National", year == 1996) |>
+  select(grade, scale, m96 = avg_scale_score, sd96 = sd)
+kable(base96, digits = 2, caption = "1996 national means and standard deviations used for standardization")
+
+d <- naep |>
+  left_join(base96, by = c("grade", "scale")) |>
+  mutate(y   = (avg_scale_score - m96) / sd96,   # mean score in 1996 SD units
+         p10 = (pct_10 - m96) / sd96,            # 10th percentile in 1996 SD units
+         p90 = (pct_90 - m96) / sd96,            # 90th percentile in 1996 SD units
+         gap = p90 - p10)
+
+nat <- d |> filter(state == "National")                                # national estimates
+st  <- d |> filter(!state %in% c("National", "DoDEA", "Puerto Rico"))  # 50 states and the District of Columbia
+```
+
+Plot settings shared by the figures. The shaded band marks 2010 to 2013, the period in which, as the article explains, states were most actively beginning to change curriculum, instruction, and assessment in response to the CCSS-M.
+
+```{r plot-settings}
+cols <- c(Algebra = "darkorchid", Composite = "black", Data = "#6A5204",
+          Geometry = "dodgerblue4", Measurement = "#408000", Number = "firebrick")
+shp  <- c(Algebra = 15, Composite = 16, Data = 17, Geometry = 3, Measurement = 4, Number = 18)
+shade <- list(annotate("rect", xmin = 2010, xmax = 2013, ymin = -Inf, ymax = Inf, alpha = .7, fill = "gray"),
+              geom_vline(xintercept = c(2010, 2013), color = "black"))
+```
+
+# Main text
+
+## Table 1. Change in national scores over four windows
+
+```{r table-1}
+t1 <- nat |>
+  group_by(grade, scale) |>
+  summarise(`2000-2003` = y[year == 2003] - y[year == 2000],
+            `2003-2011` = y[year == 2011] - y[year == 2003],
+            `2011-2019` = y[year == 2019] - y[year == 2011],
+            `2019-2022` = y[year == 2022] - y[year == 2019], .groups = "drop") |>
+  mutate(scale = factor(scale, levels = scales)) |>
+  arrange(grade, scale)
+
+# Range and standard deviation of the five subscale changes within each window
+spread <- t1 |>
+  filter(scale != "Composite") |>
+  group_by(grade) |>
+  summarise(across(matches("^20"), list(range = ~ diff(range(.x)), sd = ~ sd(.x))), .groups = "drop")
+
+table1 <- bind_rows(
+  t1 |> mutate(row = as.character(scale)) |> select(grade, row, matches("^20")),
+  spread |> transmute(grade, row = "Range", `2000-2003` = `2000-2003_range`, `2003-2011` = `2003-2011_range`,
+                      `2011-2019` = `2011-2019_range`, `2019-2022` = `2019-2022_range`),
+  spread |> transmute(grade, row = "SD", `2000-2003` = `2000-2003_sd`, `2003-2011` = `2003-2011_sd`,
+                      `2011-2019` = `2011-2019_sd`, `2019-2022` = `2019-2022_sd`)) |>
+  mutate(across(matches("^20"), f2)) |>
+  pivot_wider(names_from = grade, values_from = matches("^20"), names_glue = "{grade} {.value}") |>
+  mutate(row = factor(row, levels = c(scales, "Range", "SD"))) |>
+  arrange(row) |>
+  transmute(Scale = as.character(row), across(starts_with("Grade 4")), across(starts_with("Grade 8")))
+
+save_table(table1, "Table1_changes_by_window")
+kable(table1, caption = "Table 1. Change in national NAEP mathematics scores over four windows (1996 SD units)")
+```
+
+## Table 2. Difference between the 90th and 10th percentiles, 2011 and 2019
+
+```{r table-2}
+t2 <- nat |>
+  filter(year %in% c(2011, 2019)) |>
+  select(grade, scale, year, gap) |>
+  pivot_wider(names_from = year, values_from = gap) |>
+  mutate(diff = `2019` - `2011`, scale = factor(scale, levels = scales)) |>
+  arrange(grade, scale)
+
+table2 <- t2 |>
+  pivot_wider(names_from = grade, values_from = c(`2011`, `2019`, diff)) |>
+  transmute(Scale = as.character(scale),
+            `Grade 4 2011` = f2(`2011_Grade 4`), `Grade 4 2019` = f2(`2019_Grade 4`), `Grade 4 Difference` = f2(`diff_Grade 4`),
+            `Grade 8 2011` = f2(`2011_Grade 8`), `Grade 8 2019` = f2(`2019_Grade 8`), `Grade 8 Difference` = f2(`diff_Grade 8`))
+
+save_table(table2, "Table2_90_10_gaps")
+kable(table2, caption = "Table 2. Difference in scores at the 90th versus 10th percentiles (1996 SD units)")
+```
+
+The text also reports the change in each percentile from 2011 to 2019.
+
+```{r percentile-changes}
+nat |>
+  filter(year %in% c(2011, 2019)) |>
+  select(grade, scale, year, p10, p90) |>
+  pivot_wider(names_from = year, values_from = c(p10, p90)) |>
+  transmute(grade, scale = factor(scale, levels = scales),
+            `10th percentile change` = p10_2019 - p10_2011,
+            `90th percentile change` = p90_2019 - p90_2011) |>
+  arrange(grade, scale) |>
+  kable(digits = 2, caption = "Change in the 10th and 90th percentiles, 2011 to 2019 (1996 SD units)")
+```
+
+## Figure 1. National subscale and composite trends
+
+```{r figure-1}
+#| fig-width: 12
+#| fig-height: 8
+fig1 <- nat |>
+  filter(year != 2022) |>
+  mutate(composite = ifelse(scale == "Composite", "composite", "others"), Scale = scale) |>
+  ggplot(aes(year, y, group = Scale, color = Scale, shape = Scale)) +
+  facet_wrap(~grade, nrow = 2) + theme_bw() + shade +
+  geom_line(aes(linetype = composite), show.legend = FALSE) + geom_point() +
+  theme(text = element_text(size = 20), axis.text.x = element_text(angle = 90, hjust = 1)) +
+  ylab("Standard Deviations") + xlab("Year") +
+  scale_x_continuous(breaks = seq(1995, 2019, 2)) + scale_y_continuous(breaks = seq(0, 1, .1)) +
+  scale_linetype_manual(values = c("dashed", "solid")) +
+  scale_color_manual(values = cols) + scale_shape_manual(values = shp)
+save_figure(fig1, "Figure1_national_subscale_trends")
+fig1
+```
+
+## Figures 2 and 3. Trends at the 90th and 10th percentiles
+
+```{r figures-2-3}
+#| fig-width: 12
+#| fig-height: 8
+percentile_plot <- function(g) {
+  nat |>
+    filter(grade == g, year != 2022) |>
+    select(scale, year, p10, p90) |>
+    pivot_longer(c(p10, p90), names_to = "Percentiles", values_to = "score") |>
+    mutate(Percentiles = ifelse(Percentiles == "p10", "10th pct", "90th pct")) |>
+    ggplot(aes(year, score, group = Percentiles, linetype = Percentiles, shape = Percentiles)) +
+    theme_bw() + shade + facet_wrap(~scale) + geom_line() + geom_point() +
+    theme(text = element_text(size = 22), axis.text.x = element_text(angle = 90, hjust = 1)) +
+    ylab("Standard Deviations") + xlab("Year") + scale_x_continuous(breaks = seq(1995, 2019, 4))
+}
+fig2 <- percentile_plot("Grade 4"); save_figure(fig2, "Figure2_percentiles_Grade4"); fig2
+fig3 <- percentile_plot("Grade 8"); save_figure(fig3, "Figure3_percentiles_Grade8"); fig3
+```
+
+## Table 3. Interrupted time series estimates of the change in slope
+
+Equation 1 of the article, estimated separately for each grade and scale with a state random intercept.
+`time` is years since 1996, `ccss` equals 1 from the first year of the CCSS-M period, and `ccss_yrs` counts years since that first year.
+The four specifications differ in the first year of the pre-period (2000 or 2003) and the first year of the CCSS-M period (2011 or 2013).
+In the 2013 specifications, 2011 stays in the pre-period.
+
+```{r its-models}
+its_data <- function(pre, post) {
+  st |>
+    filter(year >= pre, year <= 2019) |>
+    mutate(time = year - 1996, ccss = as.integer(year >= post), ccss_yrs = (year - post) * ccss)
+}
+
+# One model for one grade and scale. covs adds state-level covariates; fe = TRUE replaces
+# the random intercept with state fixed effects.
+fit_its <- function(x, g, s, covs = NULL, fe = FALSE) {
+  dat <- x |> filter(grade == g, scale == s)
+  rhs <- paste(c("time", "ccss", "ccss_yrs", covs), collapse = " + ")
+  if (fe) {
+    m <- lm(as.formula(paste("y ~", rhs, "+ factor(state)")), data = dat)
+  } else {
+    m <- lmer(as.formula(paste("y ~", rhs, "+ (1 | state)")), data = dat)
+  }
+  co <- summary(m)$coefficients
+  tibble(grade = g, scale = s, n = nobs(m), term = rownames(co), est = co[, 1], t = co[, 3]) |>
+    filter(!grepl("factor\\(state\\)", term))
+}
+
+specs <- list(c(2000, 2011), c(2000, 2013), c(2003, 2011), c(2003, 2013))
+its <- map_dfr(specs, \(sp)
+  map_dfr(grades, \(g) map_dfr(scales, \(s) fit_its(its_data(sp[1], sp[2]), g, s))) |>
+    mutate(spec = paste0(sp[1], "/", sp[2])))
+```
+
+```{r table-3}
+table3 <- its |>
+  filter(term == "ccss_yrs") |>
+  select(spec, grade, scale, est) |>
+  mutate(est = f3(est)) |>
+  pivot_wider(names_from = spec, values_from = est) |>
+  mutate(scale = factor(scale, levels = scales)) |>
+  arrange(grade, scale) |>
+  transmute(Grade = grade, Scale = as.character(scale), `2000/2011`, `2000/2013`, `2003/2011`, `2003/2013`)
+
+save_table(table3, "Table3_ITS_slope_changes")
+kable(table3, caption = "Table 3. ITS estimates of the change in slope per year, by base-year specification (1996 SD units)")
+```
+
+## Table 4. Stacked subscale difference-in-differences
+
+Equation 2 of the article. State-by-year-by-subscale observations for the five subscales, 2000 to 2019, with state-by-year and state-by-subscale fixed effects and standard errors clustered by state.
+The de-emphasized subscales are data and geometry in Grade 4 and data in Grade 8.
+
+```{r did-data}
+dd <- st |>
+  filter(scale != "Composite", year >= 2000, year <= 2019) |>
+  mutate(time     = year - 1996,
+         post     = as.integer(year >= 2011),
+         ccss_yrs = (year - 2011) * post,
+         deemph   = as.integer((grade == "Grade 4" & scale %in% c("Data", "Geometry")) |
+                               (grade == "Grade 8" & scale == "Data")),
+         sy = paste(state, year),     # state-by-year cell
+         ss = paste(state, scale)) |> # state-by-subscale cell
+  filter(!is.na(y))
+
+est_se <- function(m, term) { ct <- coeftable(m); paste0(f3(ct[term, 1]), " (", f3(ct[term, 2]), ")") }
+
+did <- map(set_names(grades), \(g) {
+  dg <- dd |> filter(grade == g)
+  # Placebo: years through 2009 only, with a false break at 2007
+  dp <- dg |> filter(year <= 2009) |> mutate(fpost = as.integer(year >= 2007))
+  list(post_pre = feols(y ~ deemph:post | sy + ss, dg, cluster = ~state),
+       trend    = feols(y ~ deemph:time + deemph:post + deemph:ccss_yrs | sy + ss, dg, cluster = ~state),
+       placebo  = feols(y ~ deemph:fpost | sy + ss, dp, cluster = ~state),
+       event    = feols(y ~ i(year, deemph, ref = 2009) | sy + ss, dg, cluster = ~state))
+})
+```
+
+```{r table-4}
+table4 <- map_dfr(grades, \(g) {
+  m <- did[[g]]
+  tibble(Specification = c("Post-v-pre difference-in-differences: de-emphasized x post-2011",
+                           "Trend-break (delta 1): de-emphasized x pre-period slope (per year)",
+                           "Trend-break (delta 2): de-emphasized x level shift at 2011",
+                           "Trend-break (delta 3): de-emphasized x change in slope (per year)",
+                           "Placebo: 2000-2009 only, de-emphasized x post (2007 and 2009)",
+                           "N (state x year x subscale)"),
+         value = c(est_se(m$post_pre, "deemph:post"),
+                   est_se(m$trend, "deemph:time"), est_se(m$trend, "deemph:post"), est_se(m$trend, "deemph:ccss_yrs"),
+                   est_se(m$placebo, "deemph:fpost"), as.character(nobs(m$post_pre))),
+         grade = g)
+}) |> pivot_wider(names_from = grade, values_from = value)
+
+save_table(table4, "Table4_stacked_DiD")
+kable(table4, caption = "Table 4. Stacked subscale difference-in-differences estimates, estimate (SE clustered by state)")
+```
+
+## Figure 4. Event-study estimates
+
+```{r figure-4}
+#| fig-width: 12
+#| fig-height: 7
+es <- map_dfr(grades, \(g) {
+  ct <- coeftable(did[[g]]$event)
+  tibble(grade = g, year = as.integer(sub("year::([0-9]+):deemph", "\\1", rownames(ct))), est = ct[, 1], se = ct[, 2])
+})
+
+fig4 <- bind_rows(es, tibble(grade = grades, year = 2009L, est = 0, se = 0)) |>
+  arrange(grade, year) |>
+  ggplot(aes(year, est)) + facet_wrap(~grade) + theme_bw() + shade +
+  geom_hline(yintercept = 0, linetype = 2) +
+  geom_errorbar(aes(ymin = est - 1.96 * se, ymax = est + 1.96 * se), width = .5) +
+  geom_line() + geom_point(size = 2.5) +
+  theme(text = element_text(size = 20), axis.text.x = element_text(angle = 90, hjust = 1)) +
+  scale_x_continuous(breaks = seq(1999, 2019, 2)) + ylab("Standard Deviations") + xlab("Year")
+save_figure(fig4, "Figure4_event_study", height = 7)
+fig4
+```
+
+## Table 5. NAEP and Smarter Balanced subscale weights
+
+These weights are not computed from data. They are the percentages printed in Table 5 of the article: the NAEP composite weights and the weights of one publicly available Smarter Balanced (SBAC) test form, which the note to Table 5 attributes to Daro et al. (2020).
+
+```{r table-5}
+weights <- tribble(
+  ~grade,    ~scale,        ~naep, ~sbac,
+  "Grade 4", "Number",      40, 71,
+  "Grade 4", "Measurement", 20,  8,
+  "Grade 4", "Geometry",    15,  3,
+  "Grade 4", "Data",        10,  0,
+  "Grade 4", "Algebra",     15, 18,
+  "Grade 8", "Number",      20, 21,
+  "Grade 8", "Measurement", 15, 16,
+  "Grade 8", "Geometry",    20, 16,
+  "Grade 8", "Data",        15,  2,
+  "Grade 8", "Algebra",     30, 45
+) |> mutate(ratio = sbac / naep)   # ratio of SBAC weight to NAEP weight, used in Table S-10
+
+table5 <- weights |>
+  pivot_longer(c(naep, sbac), names_to = "Weights", values_to = "pct") |>
+  mutate(Weights = ifelse(Weights == "naep", "NAEP weights", "SBAC weights"), pct = paste0(pct, "%")) |>
+  select(Grade = grade, Weights, scale, pct) |>
+  pivot_wider(names_from = scale, values_from = pct) |>
+  select(Grade, Weights, Number, Measurement, Geometry, Data, Algebra)
+
+save_table(table5, "Table5_subscale_weights")
+kable(table5, caption = "Table 5. NAEP mathematics subscale weights compared with SBAC weights")
+```
+
+## Figures 5 and 6. NAEP reading trends by subscale
+
+Each reading scale is expressed in units of its own national standard deviation in 1998.
+
+```{r figures-5-6}
+#| fig-width: 12
+#| fig-height: 8
+reading <- readRDS(clean("NAEP_states_reading_long.rds")) |>
+  filter(state == "National", scale != "Perform a task")
+
+base98 <- reading |> filter(year == 1998) |> select(grade, scale, m98 = avg_scale_score, sd98 = sd)
+reading <- reading |>
+  left_join(base98, by = c("grade", "scale")) |>
+  mutate(y = (avg_scale_score - m98) / sd98)
+
+read_cols <- c(Composite = "black", `Gain information` = "darkorchid", `Literary experience` = "#6A5204")
+
+reading_plot <- function(g, ylim) {
+  reading |>
+    filter(grade == g, year != 2022, !is.na(y)) |>
+    mutate(label = if_else(year == 2019, scale, NA_character_),
+           composite = ifelse(scale == "Composite", "Composite", "others")) |>
+    ggplot(aes(year, y, group = scale, color = scale)) + theme_bw() + shade +
+    geom_line(aes(linetype = composite)) + geom_point() +
+    geom_label_repel(aes(label = label, fill = scale), color = "white", nudge_x = 2.5, nudge_y = 0,
+                     min.segment.length = 2, na.rm = TRUE, seed = 1) +
+    theme(legend.position = "none", text = element_text(size = 22),
+          axis.text.x = element_text(angle = 90, hjust = 1)) +
+    ylab("Standard Deviations") + xlab("Year") +
+    scale_x_continuous(breaks = seq(1995, 2019, 2)) +
+    scale_y_continuous(breaks = seq(-0.2, 0.7, .1), limits = ylim) +
+    scale_linetype_manual(values = c("dashed", "solid")) +
+    scale_color_manual(values = read_cols) + scale_fill_manual(values = read_cols)
+}
+fig5 <- reading_plot("Grade 4", c(-0.1, 0.7)); save_figure(fig5, "Figure5_reading_Grade4"); fig5
+fig6 <- reading_plot("Grade 8", c(-0.2, 0.7)); save_figure(fig6, "Figure6_reading_Grade8"); fig6
+```
+
+## Figures 7 and 8. Reported and reweighted national composite
+
+The reweighted composite applies the SBAC weights in Table 5 to the national NAEP subscale scores, in the NAEP scale-score metric.
+
+```{r figures-7-8}
+#| fig-width: 12
+#| fig-height: 8
+reweighted <- naep |>
+  filter(state == "National", scale != "Composite") |>
+  left_join(weights |> select(grade, scale, sbac), by = c("grade", "scale")) |>
+  group_by(grade, year) |>
+  summarise(score = sum(sbac / 100 * avg_scale_score), .groups = "drop") |>
+  mutate(scale = "Reweighted Composite")
+
+composites <- bind_rows(
+  naep |> filter(state == "National", scale == "Composite") |> select(grade, year, score = avg_scale_score, scale),
+  reweighted)
+
+reweight_plot <- function(g, breaks, ylim) {
+  composites |>
+    filter(grade == g, year != 2022) |>
+    mutate(label = if_else(year == 2019, scale, NA_character_)) |>
+    ggplot(aes(year, score, group = scale, linetype = scale)) + theme_bw() + shade +
+    geom_line() + geom_point() +
+    geom_label_repel(aes(year, score, label = label), inherit.aes = FALSE,
+                     nudge_x = 1, nudge_y = 0, min.segment.length = 10, na.rm = TRUE, seed = 1) +
+    theme(legend.position = "none", text = element_text(size = 22),
+          axis.text.x = element_text(angle = 90, hjust = 1)) +
+    ylab("Score") + xlab("Year") +
+    scale_linetype_manual(values = c(Composite = "solid", `Reweighted Composite` = "dashed")) +
+    scale_x_continuous(breaks = seq(1995, 2019, 2)) +
+    scale_y_continuous(breaks = breaks, limits = ylim)
+}
+fig7 <- reweight_plot("Grade 4", seq(222, 246, 4), c(220, 246)); save_figure(fig7, "Figure7_reweighted_Grade4"); fig7
+fig8 <- reweight_plot("Grade 8", seq(268, 290, 2), c(268, 290)); save_figure(fig8, "Figure8_reweighted_Grade8"); fig8
+
+composites |>
+  filter(year != 2022) |>
+  pivot_wider(names_from = scale, values_from = score) |>
+  mutate(Difference = `Reweighted Composite` - Composite) |>
+  kable(digits = 1, caption = "Values plotted in Figures 7 and 8 (NAEP scale scores)")
+```
+
+# Online supplement
+
+## Tables S-1 and S-2. ITS fixed-effects coefficients, 2000/2011 specification
+
+```{r tables-s1-s2}
+s12 <- its |>
+  filter(spec == "2000/2011") |>
+  mutate(term = recode(term, `(Intercept)` = "Intercept", time = "Time", ccss = "CCSS", ccss_yrs = "CCSS x Years since 2011"),
+         Estimate = f3(est), `t value` = f2(t), scale = factor(scale, levels = scales)) |>
+  arrange(grade, scale) |>
+  transmute(Grade = grade, Outcome = as.character(scale), `Independent variable` = term, Estimate, `t value`, N = n)
+
+tableS1 <- s12 |> filter(Grade == "Grade 4"); save_table(tableS1, "TableS1_ITS_Grade4")
+tableS2 <- s12 |> filter(Grade == "Grade 8"); save_table(tableS2, "TableS2_ITS_Grade8")
+kable(tableS1, caption = "Table S-1. ITS fixed-effects coefficients by scale, Grade 4")
+kable(tableS2, caption = "Table S-2. ITS fixed-effects coefficients by scale, Grade 8")
+```
+
+## Tables S-3 and S-4. Comparative interrupted time series
+
+Equation S-1 of the supplement. The three groups of states are those listed in Section B of the supplement:
+states that never adopted the CCSS-M (the reference group), states that adopted the CCSS-M and used the Smarter Balanced assessment, and a group of other adopting states.
+Covariates are the percentages of students with disabilities (`dis_with504`), English learners (`ell`), and students eligible for free or reduced-price lunch (`frpl`).
+
+```{r cits}
+sbac_states  <- c("California", "Connecticut", "Delaware", "Hawaii", "Montana", "Nevada", "Oregon", "South Dakota", "Washington")
+never_states <- c("Alaska", "Minnesota", "Nebraska", "Oklahoma", "South Carolina", "Texas", "Virginia")
+other_states <- c("Alabama", "Arkansas", "Florida", "Georgia", "Iowa", "Kansas", "Kentucky", "Maine", "Mississippi",
+                  "New Hampshire", "New York", "North Dakota", "Ohio", "Utah", "West Virginia", "Wisconsin", "Wyoming")
+
+cits_data <- its_data(2000, 2011) |>
+  filter(state %in% c(sbac_states, never_states, other_states)) |>
+  mutate(sbac = as.integer(state %in% sbac_states), other = as.integer(state %in% other_states))
+
+cits <- map_dfr(grades, \(g) map_dfr(scales, \(s) {
+  dat <- cits_data |> filter(grade == g, scale == s)
+  m <- lmer(y ~ time + ccss + sbac + other + sbac:ccss + other:ccss + ccss_yrs + sbac:ccss_yrs + other:ccss_yrs +
+              dis_with504 + ell + frpl + (1 | state), data = dat)
+  co <- summary(m)$coefficients
+  tibble(grade = g, scale = s, n = nobs(m), term = rownames(co), est = co[, 1], t = co[, 3])
+}))
+
+cits_terms <- c("Intercept", "Time", "CCSS", "SBAC", "Other", "CCSSYrs", "SPED", "EL", "FRPL",
+                "SBAC x CCSS", "Other x CCSS", "SBAC x CCSSYrs", "Other x CCSSYrs")
+cits_wide <- cits |>
+  mutate(term = recode(term, `(Intercept)` = "Intercept", time = "Time", ccss = "CCSS", sbac = "SBAC", other = "Other",
+                       ccss_yrs = "CCSSYrs", dis_with504 = "SPED", ell = "EL", frpl = "FRPL",
+                       `ccss:sbac` = "SBAC x CCSS", `ccss:other` = "Other x CCSS",
+                       `sbac:ccss_yrs` = "SBAC x CCSSYrs", `other:ccss_yrs` = "Other x CCSSYrs"),
+         term = factor(term, levels = cits_terms), Est = f3(est), t = f2(t)) |>
+  select(grade, scale, term, Est, t) |>
+  pivot_wider(names_from = scale, values_from = c(Est, t), names_glue = "{scale} {.value}") |>
+  arrange(grade, term)
+
+cits_cols <- c("term", as.vector(t(outer(scales, c(" Est", " t"), paste0))))
+cits_table <- function(g) cits_wide |> filter(grade == g) |> select(all_of(cits_cols)) |>
+  mutate(term = as.character(term)) |> rename(Variable = term)
+tableS3 <- cits_table("Grade 4"); save_table(tableS3, "TableS3_CITS_Grade4")
+tableS4 <- cits_table("Grade 8"); save_table(tableS4, "TableS4_CITS_Grade8")
+kable(tableS3, caption = "Table S-3. CITS regressions by scale, Grade 4")
+kable(tableS4, caption = "Table S-4. CITS regressions by scale, Grade 8")
+cits |> distinct(grade, n) |> kable(caption = "State-year observations in the CITS models")
+```
+
+## Table S-5. Sensitivity of the ITS change in slope to covariates and state fixed effects
+
+```{r table-s5}
+cov3 <- c("dis_with504", "ell", "frpl")
+cov5 <- c(cov3, "black", "hispanic")
+x0011 <- its_data(2000, 2011)
+
+tableS5 <- map_dfr(grades, \(g) map_dfr(scales, \(s) bind_rows(
+    fit_its(x0011, g, s)            |> mutate(model = "No covariates"),
+    fit_its(x0011, g, s, cov3)      |> mutate(model = "SPED, EL, FRPL"),
+    fit_its(x0011, g, s, cov5)      |> mutate(model = "SPED, EL, FRPL, Black, Hispanic"),
+    fit_its(x0011, g, s, fe = TRUE) |> mutate(model = "State fixed effects, no covariates")))) |>
+  filter(term == "ccss_yrs") |>
+  mutate(cell = paste0(f3(est), " (", n, ")"), scale = factor(scale, levels = scales)) |>
+  select(Grade = grade, Scale = scale, model, cell) |>
+  pivot_wider(names_from = model, values_from = cell) |>
+  arrange(Grade, Scale) |>
+  mutate(Scale = as.character(Scale))
+
+save_table(tableS5, "TableS5_ITS_sensitivity")
+kable(tableS5, caption = "Table S-5. Change-in-slope estimate (N) under four variations of the 2000/2011 specification")
+```
+
+## Table S-6. ITS change in slope and t-values, all four specifications
+
+```{r table-s6}
+tableS6 <- its |>
+  filter(term == "ccss_yrs") |>
+  mutate(cell = paste0(f3(est), " (", f1(t), ")"), scale = factor(scale, levels = scales)) |>
+  select(Grade = grade, Scale = scale, spec, cell) |>
+  pivot_wider(names_from = spec, values_from = cell) |>
+  arrange(Grade, Scale) |>
+  mutate(Scale = as.character(Scale))
+
+save_table(tableS6, "TableS6_ITS_all_specifications")
+kable(tableS6, caption = "Table S-6. Change-in-slope estimate (t-value) by base-year specification")
+```
+
+## Table S-7. Correlations among state mean subscale scores
+
+```{r table-s7}
+tableS7 <- map_dfr(grades, \(g) map_dfr(c(2011, 2015, 2019), \(yr) {
+  m <- st |>
+    filter(grade == g, year == yr, scale != "Composite") |>
+    select(state, scale, avg_scale_score) |>
+    pivot_wider(names_from = scale, values_from = avg_scale_score) |>
+    select(all_of(subs)) |> as.matrix()
+  cm <- cor(m, use = "pairwise.complete.obs")
+  tibble(Grade = g, Year = yr, Scale = subs, as.data.frame(matrix(f2(cm), nrow = 5, dimnames = dimnames(cm))))
+}))
+
+save_table(tableS7, "TableS7_subscale_correlations")
+kable(tableS7, caption = "Table S-7. Correlations among state mean subscale scores (NAEP scale metric)")
+```
+
+## Table S-8. Event-study coefficients
+
+```{r table-s8}
+tableS8 <- es |>
+  mutate(cell = paste0(f3(est), " (", f3(se), ")")) |>
+  select(Year = year, grade, cell) |>
+  pivot_wider(names_from = grade, values_from = cell) |>
+  arrange(Year)
+
+save_table(tableS8, "TableS8_event_study")
+kable(tableS8, caption = "Table S-8. Event-study coefficients relative to 2009, estimate (SE clustered by state)")
+```
+
+## Table S-9. Number of states with significant changes in mean scores
+
+The file holds, for each grade, scale, and jurisdiction, the result of the NAEP Data Explorer significance test for 2003 to 2011 and for 2011 to 2019 (1 = significant increase, 0 = no significant change, -1 = significant decrease).
+Jurisdictions are numbered in the order of the Data Explorer report; number 1 is the nation and is dropped, which leaves the 50 states and the District of Columbia.
+
+```{r table-s9}
+sig <- readRDS(clean("NAEP_states_siglongtrends_long.rds"))
+
+tableS9 <- sig |>
+  filter(state != 1) |>
+  pivot_longer(starts_with("trend"), names_to = "window", values_to = "v") |>
+  mutate(Change = case_when(v == 1 ~ "Significant increase", v == 0 ~ "No change", v == -1 ~ "Significant decrease"),
+         window = ifelse(window == "trend_2003_2011", "2003-2011", "2011-2019"),
+         Scale  = recode(tolower(scale), composite = "Composite", algebra = "Algebra", data = "Data", geometry = "Geometry",
+                         measurement = "Measurement", numbers = "Number")) |>
+  count(grade, Scale, window, Change) |>
+  pivot_wider(names_from = c(grade, window), values_from = n, values_fill = 0, names_glue = "{grade} {window}") |>
+  mutate(Scale = factor(Scale, levels = scales),
+         Change = factor(Change, levels = c("Significant increase", "No change", "Significant decrease"))) |>
+  arrange(Scale, Change) |>
+  mutate(Scale = as.character(Scale), Change = as.character(Change))
+
+save_table(tableS9, "TableS9_state_counts")
+kable(tableS9, caption = "Table S-9. Number of states with significant changes in mean scores")
+```
+
+## Table S-10. Sensitivity to the classification of Grade 4 measurement, and a continuous measure of emphasis
+
+Each row is the trend-break version of Equation 2 with a different regressor.
+The ratio rows replace the de-emphasized indicator with the ratio of the SBAC weight to the NAEP weight of each subscale (Table 5).
+
+```{r table-s10}
+dd10 <- dd |>
+  left_join(weights |> select(grade, scale, ratio), by = c("grade", "scale")) |>
+  mutate(deemph_m = as.integer((grade == "Grade 4" & scale %in% c("Data", "Geometry", "Measurement")) |
+                               (grade == "Grade 8" & scale == "Data")),
+         meas     = as.integer(scale == "Measurement"))
+g4 <- dd10 |> filter(grade == "Grade 4")
+g8 <- dd10 |> filter(grade == "Grade 8")
+
+trend_break <- function(dat, var, label) {
+  m  <- feols(as.formula(paste0("y ~ ", var, ":time + ", var, ":post + ", var, ":ccss_yrs | sy + ss")), dat, cluster = ~state)
+  ct <- coeftable(m)
+  tibble(Specification = label,
+         `Pre-period slope (delta 1)`    = sprintf("%.3f (%.3f)", ct[1, 1], ct[1, 2]),
+         `Level shift at 2011 (delta 2)` = sprintf("%.3f (%.3f)", ct[2, 1], ct[2, 2]),
+         `Change in slope (delta 3)`     = sprintf("%.3f (%.3f)", ct[3, 1], ct[3, 2]),
+         N = format(nobs(m), big.mark = ","))
+}
+
+tableS10 <- bind_rows(
+  trend_break(g4, "deemph",   "Grade 4. Main specification: data and geometry versus algebra, measurement, and number"),
+  trend_break(g4, "deemph_m", "Grade 4. Measurement added to the de-emphasized set"),
+  trend_break(filter(g4, scale != "Measurement"), "deemph", "Grade 4. Measurement removed from the comparison"),
+  trend_break(filter(g4, scale %in% c("Measurement", "Algebra", "Number")), "meas", "Grade 4. Measurement versus algebra and number"),
+  trend_break(g4, "ratio",    "Grade 4. Ratio of Smarter Balanced weight to NAEP weight (continuous)"),
+  trend_break(g8, "deemph",   "Grade 8. Main specification: data versus the other four subscales"),
+  trend_break(g8, "ratio",    "Grade 8. Ratio of Smarter Balanced weight to NAEP weight (continuous)"))
+
+save_table(tableS10, "TableS10_classification_sensitivity")
+kable(tableS10, caption = "Table S-10. Trend-break estimates under alternative classifications, estimate (SE clustered by state)")
+weights |> select(grade, scale, naep, sbac, ratio) |> arrange(grade, desc(ratio)) |>
+  kable(digits = 3, caption = "Ratio of SBAC weight to NAEP weight by subscale")
+```
+
+The supplement text also quotes event-study coefficients for two of these specifications.
+
+```{r table-s10-event-study}
+event_study <- function(dat, var) {
+  m  <- feols(as.formula(paste0("y ~ i(year, ", var, ", ref = 2009) | sy + ss")), dat, cluster = ~state)
+  ct <- coeftable(m)
+  tibble(year = as.integer(sub("^year::([0-9]+):.*$", "\\1", rownames(ct))), est = ct[, 1], se = ct[, 2])
+}
+full_join(event_study(g4, "deemph_m") |> rename(`Measurement added: est` = est, `Measurement added: SE` = se),
+          event_study(filter(g4, scale %in% c("Measurement", "Algebra", "Number")), "meas") |>
+            rename(`Measurement vs algebra and number: est` = est, `Measurement vs algebra and number: SE` = se),
+          by = "year") |>
+  kable(digits = 3, caption = "Grade 4 event-study coefficients relative to 2009 under two alternative specifications")
+```
+
+## Figures S-1 and S-2. TIMSS trends for the United States and comparison countries
+
+The TIMSS files hold domain averages from the TIMSS International Data Explorer for the United States and a set of other jurisdictions.
+Each figure has six panels. Florida (in the Grade 4 file) and Norway (in the Grade 8 file) are in the files but are not among the comparison countries, so they are not plotted.
+
+```{r figures-s1-s2}
+#| fig-width: 12
+#| fig-height: 8
+timss4 <- readRDS(clean("TIMMS_long.rds"))    |> mutate(across(c(year, score, se), as.numeric))
+timss8 <- readRDS(clean("TIMMS_g8_long.rds")) |> mutate(across(c(year, score, se), as.numeric))
+
+timss_plot <- function(dat, colors, shapes, ybreaks) {
+  dat |>
+    rename(Scale = scale) |>
+    ggplot(aes(year, score, group = Scale, color = Scale, shape = Scale)) + theme_bw() + shade +
+    geom_line() + geom_point() + facet_wrap(~jurisdiction) +
+    theme(text = element_text(size = 22), axis.text.x = element_text(angle = 90, hjust = 1)) +
+    ylab("Score") + xlab("Year") +
+    scale_x_continuous(breaks = seq(2007, 2019, 4)) + scale_y_continuous(breaks = ybreaks) +
+    coord_cartesian(xlim = c(2007, 2019)) +
+    scale_color_manual(values = colors) + scale_shape_manual(values = shapes)
+}
+figS1 <- timss_plot(timss4 |> filter(jurisdiction != "Florida"),
+                    c(Data = "darkorchid", `Geom & Meas` = "black", Math = "#6A5204", Number = "dodgerblue4"),
+                    c(Data = 15, `Geom & Meas` = 16, Math = 17, Number = 3), seq(500, 600, 20))
+figS2 <- timss_plot(timss8 |> filter(jurisdiction != "Norway"),
+                    c(Algebra = "darkorchid", Data = "black", Geometry = "#6A5204", Math = "dodgerblue4", Number = "#408000"),
+                    c(Algebra = 15, Data = 16, Geometry = 17, Math = 3, Number = 4), seq(460, 640, 20))
+save_figure(figS1, "FigureS1_TIMSS_Grade4"); figS1
+save_figure(figS2, "FigureS2_TIMSS_Grade8"); figS2
+```
+
+## Tables S-11 and S-12. U.S. TIMSS contrasts, and the same contrasts beside the NAEP contrasts
+
+Table S-11 is in TIMSS scale points. The standard error of a contrast treats the domain estimates as independent within a year and does not include uncertainty from linking the TIMSS scale across years.
+
+Table S-12 gives the same TIMSS contrasts divided by 100, the standard deviation of the TIMSS scale, beside the national NAEP contrasts in 1996 SD units, with the NAEP subscales grouped as TIMSS groups its content domains.
+In Grade 4, TIMSS reports geometry and measurement as one domain, so the NAEP partner is the average of the NAEP geometry and measurement subscales.
+A NAEP contrast is measured relative to 1996, because each NAEP subscale is standardized to its own 1996 mean and standard deviation. A TIMSS contrast is the difference between the reported domain averages in each year. The change columns are therefore the quantities to compare.
+
+```{r tables-s11-s12}
+us4 <- timss4 |> filter(jurisdiction == "United States")
+us8 <- timss8 |> filter(jurisdiction == "United States")
+contrast_years <- c(2007, 2011, 2015, 2019)
+
+# The four contrasts. In each, the de-emphasized domains have positive weights and the other domains negative weights.
+# TIMSS weights use the TIMSS domain names; NAEP weights use the NAEP subscale names.
+contrasts <- list(
+  list(grade = "Grade 4", label = "average of data and geometry-measurement, minus number",
+       timss = c(Data = .5, `Geom & Meas` = .5, Number = -1),
+       naep  = c(Data = .5, Geometry = .25, Measurement = .25, Number = -1)),
+  list(grade = "Grade 4", label = "data minus number",
+       timss = c(Data = 1, Number = -1),
+       naep  = c(Data = 1, Number = -1)),
+  list(grade = "Grade 4", label = "geometry-measurement minus number",
+       timss = c(`Geom & Meas` = 1, Number = -1),
+       naep  = c(Geometry = .5, Measurement = .5, Number = -1)),
+  list(grade = "Grade 8", label = "data minus average of algebra, geometry, and number",
+       timss = c(Data = 1, Algebra = -1/3, Geometry = -1/3, Number = -1/3),
+       naep  = c(Data = 1, Algebra = -1/3, Geometry = -1/3, Number = -1/3)))
+
+# Weighted contrast of U.S. TIMSS domain averages by year (scale points), and its change between two years
+timss_contrast <- function(k) {
+  us <- if (k$grade == "Grade 4") us4 else us8
+  x <- us |>
+    filter(scale %in% names(k$timss)) |>
+    mutate(wt = k$timss[scale]) |>
+    group_by(year) |>
+    summarise(est = sum(wt * score), se = sqrt(sum(wt^2 * se^2)), .groups = "drop") |>
+    arrange(year)
+  change <- function(a, b) tibble(est = x$est[x$year == b] - x$est[x$year == a],
+                                  se  = sqrt(x$se[x$year == b]^2 + x$se[x$year == a]^2))
+  bind_rows(x |> transmute(col = as.character(year), est, se),
+            bind_rows(`Change 2007-2011` = change(2007, 2011), `Change 2011-2015` = change(2011, 2015),
+                      `Change 2015-2019` = change(2015, 2019), `Change 2011-2019` = change(2011, 2019), .id = "col")) |>
+    mutate(Grade = k$grade, Contrast = k$label)
+}
+# The same contrast of national NAEP subscale means in 1996 SD units (point estimates)
+naep_contrast <- function(k) {
+  x <- nat |>
+    filter(grade == k$grade, scale %in% names(k$naep), year %in% contrast_years) |>
+    mutate(wt = k$naep[scale]) |>
+    group_by(year) |>
+    summarise(est = sum(wt * y), .groups = "drop") |>
+    arrange(year)
+  change <- function(a, b) x$est[x$year == b] - x$est[x$year == a]
+  tibble(col = c(as.character(x$year), "Change 2007-2011", "Change 2011-2019"),
+         est = c(x$est, change(2007, 2011), change(2011, 2019)),
+         Grade = k$grade, Contrast = k$label)
+}
+timss_rows <- map_dfr(contrasts, timss_contrast)
+naep_rows  <- map_dfr(contrasts, naep_contrast)
+
+table_cols <- c("2007", "2011", "2015", "2019", "Change 2007-2011", "Change 2011-2019")
+row_order  <- map_chr(contrasts, ~ paste(.x$grade, .x$label))
+widen <- function(x) {
+  x |>
+    filter(col %in% table_cols) |>
+    select(Grade, Contrast, Assessment, col, cell) |>
+    pivot_wider(names_from = col, values_from = cell) |>
+    select(Grade, Contrast, Assessment, all_of(table_cols))
+}
+
+# Table S-11: TIMSS scale points
+tableS11 <- timss_rows |>
+  mutate(Assessment = "TIMSS", cell = sprintf("%.1f (%.1f)", est, se)) |>
+  widen() |>
+  transmute(Contrast = paste0(Grade, ". ", toupper(substr(Contrast, 1, 1)), substring(Contrast, 2)), across(all_of(table_cols)))
+save_table(tableS11, "TableS11_TIMSS_contrasts")
+kable(tableS11, caption = "Table S-11. U.S. TIMSS contrasts in TIMSS scale points (standard errors in parentheses)")
+
+# Table S-12: SD units. TIMSS contrasts and standard errors are divided by 100 before rounding.
+tableS12 <- bind_rows(
+  timss_rows |> mutate(Assessment = "TIMSS", cell = sprintf("%.2f (%.2f)", est / 100, se / 100)) |> widen(),
+  naep_rows  |> mutate(Assessment = "NAEP",  cell = f2(est)) |> widen()) |>
+  arrange(match(paste(Grade, Contrast), row_order), desc(Assessment))
+save_table(tableS12, "TableS12_TIMSS_and_NAEP_contrasts_SD_units")
+kable(tableS12, caption = "Table S-12. U.S. TIMSS and NAEP contrasts in standard deviation units (TIMSS standard errors in parentheses)")
+
+timss_rows |> filter(grepl("Change", col)) |>
+  transmute(Grade, Contrast, Interval = col, Estimate = est, SE = se) |>
+  kable(digits = 1, caption = "Changes in the U.S. TIMSS contrasts over each interval (scale points)")
+bind_rows(us4 |> mutate(grade = "Grade 4"), us8 |> mutate(grade = "Grade 8")) |>
+  select(grade, scale, year, score) |>
+  pivot_wider(names_from = year, values_from = score, names_sort = TRUE) |>
+  mutate(`Change 2011-2019` = `2019` - `2011`) |>
+  kable(digits = 1, caption = "U.S. TIMSS domain averages")
+```
+
+# Other numbers quoted in the text
+
+## Event-study benchmarks (Findings and Discussion)
+
+Computed from the coefficients in Table S-8, with the 2009 reference year set to zero.
+
+```{r event-study-benchmarks}
+benchmarks <- function(g) {
+  e    <- es |> filter(grade == g) |> bind_rows(tibble(grade = g, year = 2009L, est = 0, se = NA_real_)) |> arrange(year)
+  pre  <- e |> filter(year <= 2013)
+  lev  <- setNames(e$est, e$year)
+  band <- diff(range(pre$est))
+  adj  <- max(abs(diff(pre$est)))
+  step <- unname(lev["2015"] - lev["2013"])
+  tibble(Quantity = c("Range of the coefficients, 2000 to 2013",
+                      "Largest change between adjacent assessments, 2000 to 2013",
+                      "Change from 2013 to 2015", "Change from 2015 to 2017", "Change from 2017 to 2019",
+                      "Coefficient in 2019",
+                      "2019 coefficient divided by the 2000 to 2013 range",
+                      "2013 to 2015 change divided by the largest earlier adjacent change",
+                      "2013 to 2015 change as a share of the 2013 to 2019 change"),
+         value = c(band, adj, step, unname(lev["2017"] - lev["2015"]), unname(lev["2019"] - lev["2017"]),
+                   unname(lev["2019"]), abs(unname(lev["2019"])) / band, abs(step) / adj,
+                   step / unname(lev["2019"] - lev["2013"])),
+         grade = g)
+}
+map_dfr(grades, benchmarks) |>
+  pivot_wider(names_from = grade, values_from = value) |>
+  kable(digits = 3, caption = "Benchmarks from the event-study coefficients")
+```
+
+## Contrasts of ITS slope changes and the extrapolated pre-period trend (Findings)
+
+```{r its-contrasts}
+b3 <- its |> filter(spec == "2000/2011", term == "ccss_yrs") |> select(grade, scale, est)
+tibble(
+  Quantity = c("Grade 4: mean slope change, data and geometry",
+               "Grade 4: mean slope change, algebra, measurement, and number",
+               "Grade 8: slope change, data",
+               "Grade 8: mean slope change, the other four subscales",
+               "Grade 4: pre-period slope differential (delta 1) extended over the 10 years from 2009 to 2019"),
+  Value = c(mean(b3$est[b3$grade == "Grade 4" & b3$scale %in% c("Data", "Geometry")]),
+            mean(b3$est[b3$grade == "Grade 4" & b3$scale %in% c("Algebra", "Measurement", "Number")]),
+            b3$est[b3$grade == "Grade 8" & b3$scale == "Data"],
+            mean(b3$est[b3$grade == "Grade 8" & b3$scale %in% c("Algebra", "Geometry", "Measurement", "Number")]),
+            10 * coeftable(did[["Grade 4"]]$trend)["deemph:time", 1])) |>
+  kable(digits = 3)
+```
+
+## Classification of Grade 8 geometry (Findings)
+
+Data and geometry are treated as de-emphasized in Grade 8, as they are in Grade 4.
+
+```{r grade8-geometry}
+g8_dg <- dd |> filter(grade == "Grade 8") |> mutate(deemph_dg = as.integer(scale %in% c("Data", "Geometry")))
+m_post  <- feols(y ~ deemph_dg:post | sy + ss, g8_dg, cluster = ~state)
+m_trend <- feols(y ~ deemph_dg:time + deemph_dg:post + deemph_dg:ccss_yrs | sy + ss, g8_dg, cluster = ~state)
+tibble(Estimate = c("Post-versus-pre difference", "Trend-break: pre-period slope", "Trend-break: level shift at 2011",
+                    "Trend-break: change in slope"),
+       `Data and geometry de-emphasized` = c(est_se(m_post, "deemph_dg:post"), est_se(m_trend, "deemph_dg:time"),
+                                             est_se(m_trend, "deemph_dg:post"), est_se(m_trend, "deemph_dg:ccss_yrs")),
+       `Data only (Table 4)` = c(est_se(did[["Grade 8"]]$post_pre, "deemph:post"), est_se(did[["Grade 8"]]$trend, "deemph:time"),
+                                 est_se(did[["Grade 8"]]$trend, "deemph:post"), est_se(did[["Grade 8"]]$trend, "deemph:ccss_yrs"))) |>
+  kable(caption = "Grade 8 estimates with geometry added to the de-emphasized set, estimate (SE)")
+```
+
+## NAEP reading subscales and composite (Findings and Discussion)
+
+```{r reading-numbers}
+rw <- reading |>
+  filter(year != 2022) |>
+  select(grade, scale, year, y) |>
+  pivot_wider(names_from = scale, values_from = y) |>
+  mutate(`Information minus literary` = `Gain information` - `Literary experience`) |>
+  arrange(grade, year)
+kable(rw, digits = 3, caption = "National reading scores by subscale (1998 SD units)")
+
+rw |>
+  group_by(grade) |>
+  summarise(`Information, 2011 to 2019` = `Gain information`[year == 2019] - `Gain information`[year == 2011],
+            `Literary, 2011 to 2019`    = `Literary experience`[year == 2019] - `Literary experience`[year == 2011],
+            `Gap in 2003` = `Information minus literary`[year == 2003],
+            `Gap in 2011` = `Information minus literary`[year == 2011],
+            `Gap in 2019` = `Information minus literary`[year == 2019],
+            `Gap change per year, 2011 to 2019` = (`Gap in 2019` - `Gap in 2011`) / 8) |>
+  kable(digits = 3, caption = "Changes in the reading subscales and in the difference between them")
+
+# Composite change from 2013 to 2019 in each subject, in the SD units of its own base year
+bind_rows(
+  reading |> filter(scale == "Composite", year %in% c(2013, 2019)) |> transmute(Subject = "Reading", grade, year, y),
+  nat |> filter(scale == "Composite", year %in% c(2013, 2019)) |> transmute(Subject = "Mathematics", grade, year, y)) |>
+  pivot_wider(names_from = year, values_from = y) |>
+  mutate(`Change 2013-2019` = `2019` - `2013`) |>
+  arrange(grade, Subject) |>
+  kable(digits = 3, caption = "National composite change from 2013 to 2019 (SD units of the base year)")
+```
+
+## National mathematics composite over eight-year windows (Discussion)
+
+```{r composite-windows}
+comp <- nat |> filter(scale == "Composite", year <= 2019) |> select(grade, year, y)
+inner_join(comp, comp, by = "grade", suffix = c("_start", "_end"), relationship = "many-to-many") |>
+  filter(year_end - year_start == 8) |>
+  transmute(grade, Window = paste(year_start, "to", year_end), Change = y_end - y_start) |>
+  kable(digits = 3, caption = "Change in the national composite over each eight-year window in the data (1996 SD units)")
+```
+
+# Software versions
+
+```{r versions}
+pkgs <- c("dplyr", "tidyr", "purrr", "readr", "lme4", "fixest", "ggplot2", "ggrepel", "knitr")
+tibble(Software = c("R", pkgs),
+       Version  = c(paste(R.version$major, R.version$minor, sep = "."),
+                    map_chr(pkgs, \(p) as.character(packageVersion(p))))) |>
+  kable()
+```
